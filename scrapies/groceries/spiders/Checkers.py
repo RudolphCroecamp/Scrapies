@@ -16,7 +16,7 @@ class CheckersSpider(scrapy.Spider):
         super().__init__(*args, **kwargs)
 
         project_root = Path(__file__).resolve().parents[2]
-        urls_file = project_root / "checkers__grandfather_url.txt"
+        urls_file = project_root / "checkers__url.txt"
 
         if not urls_file.exists():
             raise FileNotFoundError(
