@@ -1,3 +1,6 @@
 .venv/
 __pycache__/
 *.py[cod]
+
+checkers_items.json
+picknpay_items.json
