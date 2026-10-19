@@ -6,3 +6,10 @@ __pycache__/
 *_items.json
 checkers_items.json
 picknpay_items.json
+woolworths_items.json
+woolworths_results.json
+
+*_test.json
+woolworths_all_categories.json
+woolworths_products_summary.json
+woolworths_products.json
