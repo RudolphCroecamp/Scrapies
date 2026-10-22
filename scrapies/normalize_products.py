@@ -95,6 +95,13 @@ def clean_url(val: Any) -> Optional[str]:
     return None
 
 
+
+def format_takealot_image_url(url: str) -> str:
+    """Replaces Takealot's raw {size} placeholder with 'xlpreview'."""
+    if not url:
+        return url
+    return url.replace("{size}", "xlpreview")
+
 # ==============================================================================
 # 3. RETAILER-SPECIFIC MAPPERS
 # ==============================================================================
@@ -119,9 +126,9 @@ def map_takealot(raw: Dict[str, Any]) -> Dict[str, Any]:
     images = []
     imgs = raw.get("image_urls") or raw.get("images")
     if isinstance(imgs, list):
-        images = [clean_url(img) for img in imgs if clean_url(img)]
+        images = [format_takealot_image_url(clean_url(img)) for img in imgs if clean_url(img)]
     elif isinstance(imgs, str) and clean_url(imgs):
-        images = [clean_url(imgs)]
+        images = [format_takealot_image_url(clean_url(imgs))]
 
     # Store IDs (Distribution Centres)
     store_ids = []
