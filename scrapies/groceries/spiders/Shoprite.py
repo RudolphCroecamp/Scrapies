@@ -16,7 +16,7 @@ class ShopriteSpider(scrapy.Spider):
         super().__init__(*args, **kwargs)
 
         project_root = Path(__file__).resolve().parents[2]
-        urls_file = project_root / "checkers__url.txt"
+        urls_file = project_root / "shoprite_url.txt"
 
         if not urls_file.exists():
             raise FileNotFoundError(
@@ -65,7 +65,7 @@ class ShopriteSpider(scrapy.Spider):
 
     @staticmethod
     def slugify_category(name):
-        """Convert a category name to the observed Checkers URL slug."""
+        """Convert a category name to the observed Shoprite URL slug."""
         name = name.strip().lower()
         name = name.replace("&", " and ")
         name = name.replace("+", " and ")
@@ -87,14 +87,14 @@ class ShopriteSpider(scrapy.Spider):
                 return tree
 
             for value in data.values():
-                result = CheckersSpider.find_category_tree(value)
+                result = ShopriteSpider.find_category_tree(value)
 
                 if result:
                     return result
 
         elif isinstance(data, list):
             for item in data:
-                result = CheckersSpider.find_category_tree(item)
+                result = ShopriteSpider.find_category_tree(item)
 
                 if result:
                     return result
@@ -141,7 +141,7 @@ class ShopriteSpider(scrapy.Spider):
                 path = segment
 
             category_url = (
-                "https://www.checkers.co.za/department/"
+                "https://www.shoprite.co.za/department/"
                 + path
             )
 
