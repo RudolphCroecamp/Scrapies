@@ -103,6 +103,70 @@ def clean_url(val: Any) -> Optional[str]:
 
 
 
+def parse_unit_and_pack_info(title: str, price: float):
+    """
+    Parses unit quantity, unit type, pack count, and calculates normalized price.
+    Examples:
+    - "Nescafé Gold 200g" -> (200.0, 'g', 1, price_per_100g)
+    - "Long Life Milk 6x1L" -> (6000.0, 'ml', 6, price_per_100ml)
+    - "Eggs 18 Pack" -> (18.0, 'unit', 18, price_per_item)
+    """
+    if not title or price <= 0:
+        return None, None, 1, None
+
+    title_lower = title.lower()
+
+    # 1. Check for Multipack patterns (e.g. "6x1l", "4 x 250g", "pack of 6")
+    pack_count = 1
+    pack_match = re.search(r'(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*(kg|g|l|ml)', title_lower)
+    
+    if pack_match:
+        count = int(pack_match.group(1))
+        single_qty = float(pack_match.group(2))
+        u_type = pack_match.group(3)
+        pack_count = count
+        
+        # Convert total weight/volume
+        total_qty = count * single_qty
+        if u_type == 'kg':
+            total_qty *= 1000
+            u_type = 'g'
+        elif u_type == 'l':
+            total_qty *= 1000
+            u_type = 'ml'
+
+        price_per_base = (price / total_qty) * 100 # Price per 100g or 100ml
+        return total_qty, u_type, pack_count, round(price_per_base, 4)
+
+    # 2. Check for Single Unit Weight/Volume (e.g. "200g", "1.5L", "500 ml")
+    size_match = re.search(r'(\d+(?:\.\d+)?)\s*(kg|g|l|ml)', title_lower)
+    if size_match:
+        qty = float(size_match.group(1))
+        u_type = size_match.group(2)
+
+        # Standardize units: kg -> g, l -> ml
+        if u_type == 'kg':
+            qty *= 1000
+            u_type = 'g'
+        elif u_type == 'l':
+            qty *= 1000
+            u_type = 'ml'
+
+        # Base price calculated per 100g or per 100ml
+        price_per_base = (price / qty) * 100
+        return qty, u_type, 1, round(price_per_base, 4)
+
+    # 3. Check for Pack of Items (e.g. "18 pack", "6 pack eggs")
+    count_match = re.search(r'(\d+)\s*(pack|pk|piece|pc)', title_lower)
+    if count_match:
+        count = int(count_match.group(1))
+        price_per_item = price / count
+        return count, 'unit', count, round(price_per_item, 4)
+
+    return None, None, 1, None
+
+
+
 def format_takealot_image_url(url: str) -> str:
     """Replaces Takealot's raw {size} placeholder with 'xlpreview'."""
     if not url:
@@ -764,6 +828,10 @@ def run_pipeline(
                     raise
 
     return stats
+
+
+
+
 
 
 def main():

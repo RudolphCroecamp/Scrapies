@@ -211,7 +211,7 @@ New-Item -ItemType Directory -Force -Path .\normalized
 Run the following command from the project root:
 
 ```powershell
-python normalize_products.py checkers_items.json picknpay_items.json takealot_groceries.jsonl woolworths_all_categories.json --output ./normalized/products.jsonl --skip-invalid
+python normalize_products.py checkers_items.json picknpay_items.json takealot_groceries.jsonl woolworths_items.json shoprite_items.json --output ./normalized/products.jsonl --skip-invalid
 ```
 
 This command:
