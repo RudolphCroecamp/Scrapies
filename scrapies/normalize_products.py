@@ -22,12 +22,19 @@ from typing import Any, Dict, Generator, List, Optional, Set, Tuple
 # 1. CONSTANTS & SCHEMAS
 # ==============================================================================
 
-CANONICAL_SOURCES = {"takealot", "woolworths", "checkers", "picknpay"}
+CANONICAL_SOURCES = {
+    "takealot",
+    "woolworths",
+    "checkers",
+    "shoprite",
+    "picknpay",
+}
 
 SOURCE_FILENAME_MAP = {
     "takealot": "takealot",
     "woolworths": "woolworths",
     "checkers": "checkers",
+    "shoprite": "shoprite",
     "pnp": "picknpay",
     "picknpay": "picknpay",
     "pick_n_pay": "picknpay",
@@ -310,6 +317,98 @@ def map_checkers(raw: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def map_shoprite(raw: Dict[str, Any]) -> Dict[str, Any]:
+    item_id = clean_string(raw.get("product_id")) or clean_string(raw.get("barcode"))
+    
+    # Checkers price evaluation
+    price = parse_float(raw.get("price"))
+    if price is None:
+        price = parse_float(raw.get("discounted_price"))
+
+    raw_old = parse_float(raw.get("old_price"))
+    orig_price = None
+
+    if raw_old is not None and price is not None:
+        # Checkers Cents vs Rands Anomaly Guard
+        # If old_price is heavily scaled up (e.g. 4299 vs 42.99)
+        if raw_old > price * 10 and abs((raw_old / 100.0) - price) < 1.0:
+            orig_price = round(raw_old / 100.0, 2)
+        elif raw_old > price:
+            orig_price = raw_old
+        elif raw_old == price:
+            orig_price = raw_old
+    elif raw_old is not None:
+        orig_price = raw_old
+
+    # Attributes conversion
+    attr_dict = {}
+    raw_attrs = raw.get("attributes")
+    if isinstance(raw_attrs, list):
+        for entry in raw_attrs:
+            if isinstance(entry, dict) and "name" in entry and "value" in entry:
+                k = str(entry["name"]).strip()
+                v = entry["value"]
+                if k in attr_dict:
+                    if not isinstance(attr_dict[k], list):
+                        attr_dict[k] = [attr_dict[k]]
+                    attr_dict[k].append(v)
+                else:
+                    attr_dict[k] = v
+    elif isinstance(raw_attrs, dict):
+        attr_dict = raw_attrs
+
+    # Extract barcode metadata
+    if raw.get("barcode"):
+        attr_dict["barcode"] = raw.get("barcode")
+    if raw.get("article_number"):
+        attr_dict["article_number"] = raw.get("article_number")
+
+    # Images
+    images = []
+    for field in ["image_url", "product_card_image_url"]:
+        u = clean_url(raw.get(field))
+        if u and u not in images:
+            images.append(u)
+
+    # URL Check: Exclude category/department URLs
+    product_url = None
+    candidate_url = clean_url(raw.get("product_url"))
+    source_url = clean_url(raw.get("source_url"))
+    
+    if candidate_url and "/p/" in candidate_url:
+        product_url = candidate_url
+    elif source_url and "/p/" in source_url:
+        product_url = source_url
+
+    # Delivery & Fulfilment
+    delivery_info = {}
+    if "service_option" in raw:
+        delivery_info["service_option"] = raw["service_option"]
+    if "fulfilment_pattern" in raw:
+        delivery_info["fulfilment_pattern"] = raw["fulfilment_pattern"]
+
+    return {
+        "source_item_id": item_id,
+        "name": clean_string(raw.get("name")) or clean_string(raw.get("display_name")),
+        "brand": clean_string(raw.get("brand")),
+        "description": clean_string(raw.get("description")),
+        "category": clean_string(raw.get("department")),
+        "price": price,
+        "currency": clean_string(raw.get("currency")) or "ZAR",
+        "original_price": orig_price,
+        "sale_status_source": parse_bool(raw.get("is_on_promotion")),
+        "in_stock": parse_bool(raw.get("in_stock")),
+        "stock_status": clean_string(raw.get("stock_status")),
+        "rating": parse_float(raw.get("rating")),
+        "review_count": parse_int(raw.get("review_count")),
+        "product_url": product_url,
+        "image_urls": images,
+        "attributes": attr_dict,
+        "store_ids": [],
+        "delivery_info": delivery_info if delivery_info else None,
+    }
+
+
 def map_picknpay(raw: Dict[str, Any]) -> Dict[str, Any]:
     item_id = clean_string(raw.get("product_code"))
     
@@ -373,6 +472,7 @@ class Normaliser:
         "takealot": map_takealot,
         "woolworths": map_woolworths,
         "checkers": map_checkers,
+        "shoprite": map_shoprite,
         "picknpay": map_picknpay,
     }
 
@@ -687,7 +787,7 @@ def main():
     parser.add_argument(
         "-s", "--source",
         choices=list(CANONICAL_SOURCES),
-        help="Explicitly override source retailer for inputs (takealot, woolworths, checkers, picknpay)."
+        help="Explicitly override source retailer for inputs (takealot, woolworths, checkers, shoprite, picknpay)."
     )
     parser.add_argument(
         "--skip-invalid",
