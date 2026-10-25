@@ -1,4 +1,3 @@
-
 import json
 import scrapy
 
@@ -14,13 +13,42 @@ class PickNPaySpider(scrapy.Spider):
         "pnphybris/v2/pnp-spa/products/search"
     )
 
-    category_url = (
-        "https://www.pnp.co.za/c/pnpbase"
-        "?sortCode=price-asc&currentPage=0"
-    )
+    base_url = "https://www.pnp.co.za"
+    root_category = "pnpbase"
+    category_suffix = "-423144840"
 
     page_size = 72
     store_code = "WC21"
+
+    # Category names and URL slugs.
+    # Food Cupboard is confirmed; verify the remaining slugs
+    # against the actual Pick n Pay category URLs.
+    categories = [
+        ("Food Cupboard", "food-cupboard"),
+        ("Personal Care & Hygiene", "personal-care-and-hygiene"),
+        ("Liquor Store", "liquor-store"),
+        ("Chocolates, Chips & Snacks", "chocolates-chips-and-snacks"),
+        ("Beverages", "beverages"),
+        ("Household & Cleaning", "household-and-cleaning"),
+        ("Home & Appliances", "home-and-appliances"),
+        ("Health & Wellness", "health-and-wellness"),
+        ("Outdoor & DIY", "outdoor-and-diy"),
+        ("Milk, Dairy & Eggs", "milk-dairy-and-eggs"),
+        ("Stationery", "stationery"),
+        ("Frozen Food", "frozen-food"),
+        ("Pet Care", "pet-care"),
+        ("Baby", "baby"),
+        ("Coffee, Tea & Hot Drinks", "coffee-tea-and-hot-drinks"),
+        ("Fresh Fruit & Vegetables", "fresh-fruit-and-vegetables"),
+        ("Bakery", "bakery"),
+        ("Toys & Games", "toys-and-games"),
+        ("Deli & Party", "deli-and-party"),
+        ("Ready Meals & Desserts", "ready-meals-and-desserts"),
+        ("Fresh Meat, Poultry & Seafood", "fresh-meat-poultry-and-seafood"),
+        ("Electronics & Office", "electronics-and-office"),
+        ("Flowers & Plants", "flowers-and-plants"),
+        ("Office Equipment", "office-equipment"),
+    ]
 
     fields = (
         "products("
@@ -68,21 +96,73 @@ class PickNPaySpider(scrapy.Spider):
     custom_settings = {
         "DOWNLOAD_DELAY": 1,
         "CONCURRENT_REQUESTS_PER_DOMAIN": 2,
+        "RETRY_ENABLED": True,
+        "RETRY_TIMES": 3,
         "FEED_EXPORT_ENCODING": "utf-8",
     }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+
         self.seen_products = set()
 
-    async def start(self):
-        self.logger.info("Starting Pick n Pay API scraper")
-        yield self.build_request(0)
+        self.category_stats = {
+            slug: {
+                "name": name,
+                "pages": 0,
+                "products_returned": 0,
+                "new_products": 0,
+                "errors": 0,
+            }
+            for name, slug in self.categories
+        }
 
-    def build_request(self, page_number):
+    async def start(self):
+        self.logger.info(
+            "Starting Pick n Pay scraper for %s categories",
+            len(self.categories),
+        )
+
+        for category_name, category_slug in self.categories:
+            yield self.build_request(
+                category_name=category_name,
+                category_slug=category_slug,
+                page_number=0,
+            )
+
+    def build_request(
+        self,
+        category_name,
+        category_slug,
+        page_number,
+    ):
+        # Example:
+        # :price-asc:allCategories:pnpbase:
+        # category:food-cupboard-423144840
+        category_identifier = (
+            f"{category_slug}{self.category_suffix}"
+        )
+
+        category_query = (
+            f":price-asc:allCategories:{self.root_category}"
+            f":category:{category_identifier}"
+        )
+
+        # Build the category page URL for the Referer header.
+        referer_params = {
+            "query": category_query,
+            "currentPage": page_number,
+        }
+
+        referer_url = (
+            f"{self.base_url}/c/{self.root_category}?"
+            f"{urlencode(referer_params)}"
+        )
+
+        # Build the API request.
         params = {
             "fields": self.fields,
-            "query": ":price-asc:allCategories:pnpbase",
+            "query": category_query,
             "pageSize": self.page_size,
             "currentPage": page_number,
             "sort": "price-asc",
@@ -98,29 +178,42 @@ class PickNPaySpider(scrapy.Spider):
             method="POST",
             headers={
                 "Accept": "application/json",
-                "Origin": "https://www.pnp.co.za",
-                "Referer": self.category_url,
+                "Origin": self.base_url,
+                "Referer": referer_url,
             },
             callback=self.parse,
             errback=self.handle_error,
-            meta={"page_number": page_number},
+            meta={
+                "category_name": category_name,
+                "category_slug": category_slug,
+                "page_number": page_number,
+            },
         )
 
     def parse(self, response):
-        page_number = response.meta["page_number"]
+        category_name = response.meta["category_name"]
+        category_slug = response.meta["category_slug"]
+        requested_page = response.meta["page_number"]
+
+        stats = self.category_stats[category_slug]
 
         self.logger.info(
-            "Received page %s | HTTP %s",
-            page_number,
+            "Category: %s | Page: %s | HTTP: %s",
+            category_name,
+            requested_page + 1,
             response.status,
         )
 
         try:
             data = json.loads(response.text)
         except json.JSONDecodeError:
+            stats["errors"] += 1
+
             self.logger.error(
-                "Page %s did not return valid JSON. Preview: %s",
-                page_number,
+                "Invalid JSON | Category: %s | Page: %s | "
+                "Response: %s",
+                category_name,
+                requested_page + 1,
                 response.text[:500],
             )
             return
@@ -128,13 +221,21 @@ class PickNPaySpider(scrapy.Spider):
         products = data.get("products", [])
         pagination = data.get("pagination", {})
 
-        current_page = pagination.get("currentPage", page_number)
+        current_page = pagination.get(
+            "currentPage",
+            requested_page,
+        )
+
         total_pages = pagination.get("totalPages", 0)
         total_results = pagination.get("totalResults", 0)
 
+        stats["pages"] += 1
+        stats["products_returned"] += len(products)
+
         self.logger.info(
-            "Page %s/%s | Products returned: %s | "
-            "Reported total results: %s",
+            "%s | Page %s/%s | Returned: %s | "
+            "Reported total: %s",
+            category_name,
             current_page + 1,
             total_pages,
             len(products),
@@ -149,7 +250,8 @@ class PickNPaySpider(scrapy.Spider):
 
             if not product_code:
                 self.logger.warning(
-                    "Skipping product without a product code"
+                    "Skipping product without code: %s",
+                    product.get("name"),
                 )
                 continue
 
@@ -157,9 +259,10 @@ class PickNPaySpider(scrapy.Spider):
                 continue
 
             self.seen_products.add(product_code)
+            stats["new_products"] += 1
 
-            price = product.get("price", {})
-            stock = product.get("stock", {})
+            price = product.get("price") or {}
+            stock = product.get("stock") or {}
 
             images = [
                 image.get("url")
@@ -168,6 +271,7 @@ class PickNPaySpider(scrapy.Spider):
             ]
 
             yield {
+                "source": "picknpay",
                 "product_code": product_code,
                 "name": product.get("name"),
                 "brand": product.get("brandSellerId"),
@@ -179,24 +283,81 @@ class PickNPaySpider(scrapy.Spider):
                 "in_stock": product.get("inStockIndicator"),
                 "stock_status": stock.get("stockLevelStatus"),
                 "average_rating": product.get("averageRating"),
-                "number_of_reviews": product.get("numberOfReviews"),
+                "number_of_reviews": product.get(
+                    "numberOfReviews"
+                ),
                 "categories": product.get("categoryNames", []),
+                "scraped_category": category_name,
                 "images": images,
                 "source_page": current_page,
             }
 
-        # Request the next page until the API's final page.
+        # Request the next page for this category.
         if total_pages and current_page + 1 < total_pages:
-            yield self.build_request(current_page + 1)
+            yield self.build_request(
+                category_name=category_name,
+                category_slug=category_slug,
+                page_number=current_page + 1,
+            )
         else:
             self.logger.info(
-                "Pagination complete. Unique products collected: %s",
-                len(self.seen_products),
+                "Completed category: %s | Pages: %s | "
+                "New unique products: %s",
+                category_name,
+                stats["pages"],
+                stats["new_products"],
             )
 
     def handle_error(self, failure):
+        request = failure.request
+
+        category_name = request.meta.get(
+            "category_name",
+            "Unknown",
+        )
+
+        category_slug = request.meta.get("category_slug")
+        page_number = request.meta.get("page_number", 0)
+
+        if category_slug in self.category_stats:
+            self.category_stats[category_slug]["errors"] += 1
+
         self.logger.error(
-            "Request failed for %s: %s",
-            failure.request.url,
+            "Request failed | Category: %s | Page: %s | "
+            "Error: %s",
+            category_name,
+            page_number + 1,
             failure.value,
         )
+
+        if failure.check(scrapy.spidermiddlewares.httperror.HttpError):
+            response = failure.value.response
+
+            self.logger.error(
+                "HTTP %s | URL: %s | Response: %s",
+                response.status,
+                response.url,
+                response.text[:500],
+            )
+
+    def closed(self, reason):
+        self.logger.info("=" * 65)
+        self.logger.info("PICK N PAY SCRAPING SUMMARY")
+        self.logger.info("Close reason: %s", reason)
+        self.logger.info(
+            "Total unique products: %s",
+            len(self.seen_products),
+        )
+
+        for stats in self.category_stats.values():
+            self.logger.info(
+                "%s | Pages: %s | Returned: %s | "
+                "New unique: %s | Errors: %s",
+                stats["name"],
+                stats["pages"],
+                stats["products_returned"],
+                stats["new_products"],
+                stats["errors"],
+            )
+
+        self.logger.info("=" * 65)
