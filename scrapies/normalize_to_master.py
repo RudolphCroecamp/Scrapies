@@ -16,11 +16,15 @@ DB_CONFIG = {
     "port": "5432"
 }
 
-# Load KNOWN_BRANDS from brands.txt if present, otherwise fall back to a core list
+# 1. Load KNOWN_BRANDS
 KNOWN_BRANDS = set()
 if os.path.exists("brands.txt"):
     with open("brands.txt", "r", encoding="utf-8") as f:
-        KNOWN_BRANDS = {unidecode(line.strip().lower()) for line in f if line.strip()}
+        KNOWN_BRANDS = {
+            unidecode(line.strip().strip(' \t\n\r"\'').lower()) 
+            for line in f 
+            if line.strip()
+        }
 else:
     KNOWN_BRANDS = {
         "nescafe", "jacobs", "douwe egberts", "ricoffy", "frisco", "moccona",
@@ -31,13 +35,23 @@ else:
         "shoprite", "sixty60"
     }
 
+# 2. PRE-COMPILE MASTER BRAND REGEX (Huge performance booster)
+# Sort by length descending so multi-word brands match before single-word substrings
+if KNOWN_BRANDS:
+    sorted_brands = sorted([b for b in KNOWN_BRANDS if b], key=len, reverse=True)
+    brand_pattern = r'\b(?:' + '|'.join(re.escape(b) for b in sorted_brands) + r')\b'
+    BRAND_REGEX = re.compile(brand_pattern, flags=re.IGNORECASE)
+else:
+    BRAND_REGEX = None
+
 
 # Non-descriptive noise words to ignore in key generation
 STOP_WORDS = {
     "jar", "pouch", "refill", "tin", "can", "bottle", "fresh", "premium", 
     "super", "value", "choice", "brand", "housebrand", "no name", "special", 
     "promo", "pack", "pk", "box", "tub", "sachet", "tray",
-    "flavoured", "flavored", "flavour", "flavor", "flav", "sports", "drink", "kids", "concentrate", "soft"  # <-- Beverage filler
+    "flavoured", "flavored", "flavour", "flavor", "flav", 
+    "sports", "drink", "kids", "concentrate", "soft", "packet", "instant"
 }
 
 
@@ -74,22 +88,12 @@ def extract_unit_info(title):
 
 
 def normalize_unit_spacing(text):
-    """
-    Closes the gap between numbers and unit metrics.
-    Examples:
-      '500 ML' -> '500ML'
-      '2.5 kg' -> '2.5KG'
-      '750 ml' -> '750ML'
-    """
     if not text:
         return ""
-    # Remove space between number and unit
     return re.sub(r'(\d+(?:\.\d+)?)\s+(kg|g|l|ml)\b', r'\1\2', text, flags=re.IGNORECASE)
 
+
 def format_unit_display(qty, u_type):
-    """
-    Formats quantity and unit type without spaces (e.g. 500ML, 2.5KG).
-    """
     if not qty or not u_type:
         return ""
     qty_str = f"{int(qty)}" if isinstance(qty, float) and qty.is_integer() else f"{qty}"
@@ -97,11 +101,6 @@ def format_unit_display(qty, u_type):
 
 
 def extract_clean_image_url(item):
-    """
-    Extracts a clean, single image URL string from raw scraped items.
-    Handles stringified JSON lists, Python lists, Takealot {size} placeholders,
-    and protocol-relative URLs.
-    """
     raw_img = (
         item.get('image_url') 
         or item.get('image_urls') 
@@ -112,7 +111,6 @@ def extract_clean_image_url(item):
     if not raw_img:
         return None
 
-    # Handle stringified JSON arrays e.g. '["https://catalog.sixty60..."]'
     if isinstance(raw_img, str) and raw_img.strip().startswith('['):
         try:
             parsed = json.loads(raw_img)
@@ -121,7 +119,6 @@ def extract_clean_image_url(item):
         except Exception:
             pass
 
-    # Handle native Python lists
     if isinstance(raw_img, list) and len(raw_img) > 0:
         raw_img = raw_img[0]
 
@@ -129,12 +126,8 @@ def extract_clean_image_url(item):
         return None
 
     url = raw_img.strip()
-
-    # Replace Takealot template placeholder
     if '{size}' in url:
         url = url.replace('{size}', 'xlpreview')
-
-    # Add protocol to relative URLs starting with //
     if url.startswith('//'):
         url = f"https:{url}"
 
@@ -142,47 +135,11 @@ def extract_clean_image_url(item):
 
 
 def generate_concept_grouping_key(raw_name, raw_brand, qty, u_type):
-    """
-    Generates a concept grouping key with space-normalized unit tokens.
-    """
-    # 1. Normalize spacing (500 ML -> 500ML) and strip accents
+    # 1. Normalize spacing and strip accents
     clean_text = unidecode(raw_name).lower()
     clean_text = normalize_unit_spacing(clean_text)
     
-    clean_brand = unidecode(raw_brand).lower() if raw_brand else ''
-
-    # 2. Strip specific item brand
-    if clean_brand and len(clean_brand) > 1:
-        clean_text = clean_text.replace(clean_brand, '')
-
-    # 3. Strip known SA brand names
-    for b in KNOWN_BRANDS:
-        clean_text = re.sub(rf'\b{b}\b', '', clean_text)
-
-    # 4. Remove unit sizes (e.g. 500ml, 2kg, 800g) and non-alphanumeric chars
-    clean_text = re.sub(r'\b\d+(\.\d+)?(kg|g|l|ml|pack|pk|s)?\b', '', clean_text)
-    clean_text = re.sub(r'[^a-z0-9\s]', ' ', clean_text)
-
-    # 5. Tokenize, filter noise, and sort
-    words = clean_text.split()
-    valid_tokens = sorted([w for w in words if w not in STOP_WORDS and not w.isnumeric() and len(w) > 1])
-
-    concept_str = " ".join(valid_tokens)
-    unit_str = format_unit_display(qty, u_type)
-    return f"{concept_str} | {unit_str}"
-
-
-def generate_generic_master_title(raw_name, qty, u_type):
-    """Generates a clean, accent-free title for the Master Product."""
-    clean_title = unidecode(raw_name).strip()
-    return clean_title.title()
-
-def generate_concept_grouping_key(raw_name, raw_brand, qty, u_type):
-    # 1. Normalize spacing (500 ML -> 500ML) and strip accents
-    clean_text = unidecode(raw_name).lower()
-    clean_text = normalize_unit_spacing(clean_text)
-    
-    # 2. Phrase Normalization (e.g., 'zero sugar' -> 'zero', 'no sugar' -> 'zero')
+    # 2. Phrase Normalization
     clean_text = re.sub(r'\b(zero sugar|no sugar)\b', 'zero', clean_text)
     
     clean_brand = unidecode(raw_brand).lower() if raw_brand else ''
@@ -191,9 +148,9 @@ def generate_concept_grouping_key(raw_name, raw_brand, qty, u_type):
     if clean_brand and len(clean_brand) > 1:
         clean_text = clean_text.replace(clean_brand, '')
 
-    # 4. Strip known SA brand names
-    for b in KNOWN_BRANDS:
-        clean_text = re.sub(rf'\b{b}\b', '', clean_text)
+    # 4. Fast single-pass compiled brand stripping
+    if BRAND_REGEX:
+        clean_text = BRAND_REGEX.sub('', clean_text)
 
     # 5. Remove unit sizes and non-alphanumeric chars
     clean_text = re.sub(r'\b\d+(\.\d+)?(kg|g|l|ml|pack|pk|s)?\b', '', clean_text)
@@ -218,7 +175,6 @@ def process_and_sync_data(raw_items):
         if not raw_name:
             continue
 
-        # Transliterate accents and remove spacing between number & unit (500 ML -> 500ML)
         clean_name = unidecode(raw_name).strip()
         clean_name = normalize_unit_spacing(clean_name)
         
@@ -244,7 +200,7 @@ def process_and_sync_data(raw_items):
                     "Name": clean_name.title(), 
                     "Brand": brand_display.title(),  
                     "UnitQuantity": qty,
-                    "UnitType": u_type.upper(), # Saved as uppercase 'ML' or 'G'
+                    "UnitType": u_type.upper(),
                     "Category": item.get('category'),
                     "ImageUrl": clean_img
                 },
@@ -255,15 +211,12 @@ def process_and_sync_data(raw_items):
             if len(clean_name) < len(current_name):
                 master_groups[group_key]["master_data"]["Name"] = clean_name.title()
             
-            # Backfill image if missing in current group
             if not master_groups[group_key]["master_data"]["ImageUrl"] and clean_img:
                 master_groups[group_key]["master_data"]["ImageUrl"] = clean_img
 
-        # Safety check for null in_stock values
         raw_in_stock = item.get('in_stock')
         is_in_stock = True if raw_in_stock is None else bool(raw_in_stock)
 
-        # Append retailer offer with clean_name (retaining full branded title)
         master_groups[group_key]["offers"].append({
             "Id": str(uuid.uuid4()),
             "StoreName": item.get('source', '').lower(),
@@ -281,7 +234,6 @@ def process_and_sync_data(raw_items):
     cur = conn.cursor()
 
     try:
-        # Clear old data before inserting newly normalized groups
         print("Clearing old Master Products and Retailer Offers from database...")
         cur.execute('TRUNCATE TABLE "RetailerOffers", "MasterProducts" RESTART IDENTITY CASCADE;')
 
