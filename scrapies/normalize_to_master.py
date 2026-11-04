@@ -7,6 +7,8 @@ from psycopg2.extras import execute_values
 from datetime import datetime, timezone
 from unidecode import unidecode
 
+from category_normalizer import normalize_category
+
 # Database Connection
 DB_CONFIG = {
     "dbname": "scrapies",
@@ -35,8 +37,7 @@ else:
         "shoprite", "sixty60"
     }
 
-# 2. PRE-COMPILE MASTER BRAND REGEX (Huge performance booster)
-# Sort by length descending so multi-word brands match before single-word substrings
+# 2. PRE-COMPILE MASTER BRAND REGEX
 if KNOWN_BRANDS:
     sorted_brands = sorted([b for b in KNOWN_BRANDS if b], key=len, reverse=True)
     brand_pattern = r'\b(?:' + '|'.join(re.escape(b) for b in sorted_brands) + r')\b'
@@ -44,8 +45,6 @@ if KNOWN_BRANDS:
 else:
     BRAND_REGEX = None
 
-
-# Non-descriptive noise words to ignore in key generation
 STOP_WORDS = {
     "jar", "pouch", "refill", "tin", "can", "bottle", "fresh", "premium", 
     "super", "value", "choice", "brand", "housebrand", "no name", "special", 
@@ -135,28 +134,21 @@ def extract_clean_image_url(item):
 
 
 def generate_concept_grouping_key(raw_name, raw_brand, qty, u_type):
-    # 1. Normalize spacing and strip accents
     clean_text = unidecode(raw_name).lower()
     clean_text = normalize_unit_spacing(clean_text)
     
-    # 2. Phrase Normalization
     clean_text = re.sub(r'\b(zero sugar|no sugar)\b', 'zero', clean_text)
-    
     clean_brand = unidecode(raw_brand).lower() if raw_brand else ''
 
-    # 3. Strip specific item brand
     if clean_brand and len(clean_brand) > 1:
         clean_text = clean_text.replace(clean_brand, '')
 
-    # 4. Fast single-pass compiled brand stripping
     if BRAND_REGEX:
         clean_text = BRAND_REGEX.sub('', clean_text)
 
-    # 5. Remove unit sizes and non-alphanumeric chars
     clean_text = re.sub(r'\b\d+(\.\d+)?(kg|g|l|ml|pack|pk|s)?\b', '', clean_text)
     clean_text = re.sub(r'[^a-z0-9\s]', ' ', clean_text)
 
-    # 6. Tokenize, filter noise, and sort
     words = clean_text.split()
     valid_tokens = sorted([w for w in words if w not in STOP_WORDS and not w.isnumeric() and len(w) > 1])
 
@@ -165,11 +157,50 @@ def generate_concept_grouping_key(raw_name, raw_brand, qty, u_type):
     return f"{concept_str} | {unit_str}"
 
 
+def extract_source_url(item):
+    """
+    Extracts product URLs from top-level fields or nested 'raw_data' dictionaries.
+    """
+    if not isinstance(item, dict):
+        return None
+
+    raw_url = item.get('source_url') or item.get('product_url')
+
+    if not raw_url and isinstance(item.get('raw_data'), dict):
+        raw_data = item['raw_data']
+        raw_url = raw_data.get('source_url') or raw_data.get('product_url')
+
+    if not raw_url or not isinstance(raw_url, str) or not raw_url.strip():
+        return None
+
+    url = raw_url.strip()
+    store = str(item.get('source', '')).lower().replace(' ', '').replace('_', '').replace('-', '')
+
+    if not url.startswith('http://') and not url.startswith('https://'):
+        if url.startswith('//'):
+            url = f"https:{url}"
+        else:
+            if not url.startswith('/'):
+                url = f"/{url}"
+                
+            if 'picknpay' in store or 'pnp' in store:
+                url = f"https://www.pnp.co.za{url}"
+            elif 'checkers' in store:
+                url = f"https://www.checkers.co.za{url}"
+            elif 'shoprite' in store:
+                url = f"https://www.shoprite.co.za{url}"
+            elif 'woolworth' in store or 'woolies' in store:
+                url = f"https://www.woolworths.co.za{url}"
+            elif 'takealot' in store:
+                url = f"https://www.takealot.com{url}"
+
+    return url
+
+
 def process_and_sync_data(raw_items):
     print(f"Processing {len(raw_items)} scraped items...")
     master_groups = {} 
 
-    # 1. GROUPING PHASE
     for item in raw_items:
         raw_name = item.get('name')
         if not raw_name:
@@ -179,29 +210,36 @@ def process_and_sync_data(raw_items):
         clean_name = normalize_unit_spacing(clean_name)
         
         raw_brand = item.get('brand')
-        if not raw_brand or not str(raw_brand).strip():
-            raw_brand = clean_name.split(' ')[0]
+        clean_brand = ""
+        if BRAND_REGEX:
+            brand_match = BRAND_REGEX.search(clean_name) or (BRAND_REGEX.search(str(raw_brand)) if raw_brand else None)
+            if brand_match:
+                clean_brand = brand_match.group(0).title()
 
-        clean_brand = unidecode(str(raw_brand)).strip()
+        if not clean_brand:
+            if raw_brand and str(raw_brand).strip():
+                clean_brand = unidecode(str(raw_brand)).strip().title()
+            else:
+                clean_brand = clean_name.split(' ')[0].title()
 
         qty, u_type, pack_count = extract_unit_info(clean_name)
         if not qty or not u_type:
             continue
             
         group_key = generate_concept_grouping_key(clean_name, clean_brand, qty, u_type)
-        brand_display = clean_brand if clean_brand else clean_name.split(' ')[0]
-        
         clean_img = extract_clean_image_url(item)
+        main_cat, sub_cat = normalize_category(item.get('category'))
 
         if group_key not in master_groups:
             master_groups[group_key] = {
                 "master_data": {
                     "Id": str(uuid.uuid4()),
                     "Name": clean_name.title(), 
-                    "Brand": brand_display.title(),  
+                    "Brand": clean_brand,  
                     "UnitQuantity": qty,
                     "UnitType": u_type.upper(),
-                    "Category": item.get('category'),
+                    "Category": main_cat,
+                    "SubCategory": sub_cat,
                     "ImageUrl": clean_img
                 },
                 "offers": []
@@ -224,12 +262,12 @@ def process_and_sync_data(raw_items):
             "RawStoreTitle": clean_name,
             "Price": item.get('price', 0),
             "OriginalPrice": item.get('original_price'),
-            "InStock": is_in_stock
+            "InStock": is_in_stock,
+            "SourceUrl": extract_source_url(item)
         })
 
     print(f"Grouped into {len(master_groups)} unique Master Products.")
 
-    # 2. DATABASE UPSERT PHASE
     conn = psycopg2.connect(**DB_CONFIG)
     cur = conn.cursor()
 
@@ -239,32 +277,35 @@ def process_and_sync_data(raw_items):
 
         master_tuples = []
         offer_tuples = []
-        
         now = datetime.now(timezone.utc)
 
         for group in master_groups.values():
             m = group["master_data"]
             master_tuples.append((
                 m["Id"], m["Name"], m["Brand"], m["UnitQuantity"], 
-                m["UnitType"], m["Category"], m["ImageUrl"]
+                m["UnitType"], m["Category"], m["SubCategory"], m["ImageUrl"]
             ))
 
             for o in group["offers"]:
                 offer_tuples.append((
                     o["Id"], m["Id"], o["StoreName"], o["StoreItemId"], 
-                    o["RawStoreTitle"], o["Price"], o["OriginalPrice"], o["InStock"], now
+                    o["RawStoreTitle"], o["Price"], o["OriginalPrice"], o["InStock"],
+                    o["SourceUrl"], now
                 ))
+
+        valid_urls = sum(1 for o in offer_tuples if o[8] is not None)
+        print(f"Successfully extracted valid SourceUrls for {valid_urls} / {len(offer_tuples)} offers.")
 
         print("Inserting fresh Master Products...")
         execute_values(cur, """
-            INSERT INTO "MasterProducts" ("Id", "Name", "Brand", "UnitQuantity", "UnitType", "Category", "ImageUrl")
+            INSERT INTO "MasterProducts" ("Id", "Name", "Brand", "UnitQuantity", "UnitType", "Category", "SubCategory", "ImageUrl")
             VALUES %s
         """, master_tuples)
 
         print("Inserting fresh Retailer Offers...")
         execute_values(cur, """
             INSERT INTO "RetailerOffers" 
-            ("Id", "MasterProductId", "StoreName", "StoreItemId", "RawStoreTitle", "Price", "OriginalPrice", "InStock", "LastScrapedAt")
+            ("Id", "MasterProductId", "StoreName", "StoreItemId", "RawStoreTitle", "Price", "OriginalPrice", "InStock", "SourceUrl", "LastScrapedAt")
             VALUES %s
         """, offer_tuples)
 
