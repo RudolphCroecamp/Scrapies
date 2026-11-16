@@ -6,16 +6,27 @@ import psycopg2
 from psycopg2.extras import execute_values
 from datetime import datetime, timezone
 from unidecode import unidecode
-
+from dotenv import load_dotenv
 from category_normalizer import normalize_category
 
+load_dotenv()
 # Database Connection
+# DB_CONFIG = {
+#     "dbname": "scrapies",
+#     "user": "postgres",
+#     "password": "wZnU4tMI8N979b_aMPZ7r1wEh4BaNuhXkWyozA0OwVo",
+#     "host": "localhost",
+#     "port": "5432"
+# }
+
+
+
 DB_CONFIG = {
-    "dbname": "scrapies",
-    "user": "postgres",
-    "password": "wZnU4tMI8N979b_aMPZ7r1wEh4BaNuhXkWyozA0OwVo",
-    "host": "localhost",
-    "port": "5432"
+    "dbname": os.getenv("DB_NAME"),
+    "user": os.getenv("DB_USER"),
+    "password": os.getenv("DB_PASSWORD"),
+    "host": os.getenv("DB_HOST"),
+    "port": os.getenv("DB_PORT", "5432")
 }
 
 # 1. Load KNOWN_BRANDS
